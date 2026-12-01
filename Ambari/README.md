@@ -27,10 +27,9 @@ df -h .
 
 ## 2. Prepare the RPM repository
 
-**A clean source build took 2 hours 16 minutes 27 seconds on the AWS build
-host.** That run finalized a repository containing 74 RPMs. The measurement
-covers the complete `all --no-cache` command. Cluster bootstrap and service
-installation follow separately.
+**Two clean source builds on the AWS host took 2h 16m 27s and 2h 19m 22s.**
+Each produced 74 RPMs. These measurements cover the complete `all --no-cache`
+command. Cluster bootstrap and service installation follow separately.
 
 From `Ambari/` in a fresh clone, run the build in a persistent Bash session.
 The `real` time printed at the end measures all stages through the finalized
@@ -87,7 +86,7 @@ Open the Ambari UI on port 8080 (initial login `admin` / `admin`). For a remote
 VM, you can run `ssh -L 8080:localhost:8080 admin@YOUR_EC2_HOST` from your
 workstation, then open [the local Ambari UI](http://localhost:8080).
 
-For the tested wizard path, continue below. To trial the same topology through
+For the wizard path, continue below. To install the same topology through
 the API, go straight to [Install from the blueprint](#install-from-the-blueprint)
 after bootstrap.
 
@@ -159,10 +158,11 @@ an asynchronous install-and-start request for `mov-ambari`. Follow its request
 in **Background Operations**. If deployment already created a cluster, inspect
 that request before retrying any failed tasks.
 
-To measure installation time, start a timer immediately before `./run.sh
---fresh`. Stop it when the install-and-start request has completed successfully
-and all five services show green. The `deploy` command returns as soon as
-Ambari accepts the request. Record the ETL result separately.
+**The AWS blueprint install took 23m 58.540s** from the start of
+`./run.sh --fresh` until the engineer confirmed all five services were green.
+This includes time at the prompts and checking the UI. For a comparable
+measurement, stop the timer at that confirmation. The `deploy` command
+returns earlier, when Ambari accepts the request.
 
 The files come from the wizard export for this Compose topology. The blueprint
 includes all four Metrics Monitors explicitly and keeps the wizard's service
