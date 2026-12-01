@@ -165,13 +165,38 @@ measurement, stop the timer at that confirmation. The `deploy` command
 returns earlier, when Ambari accepts the request.
 
 The files come from the wizard export for this Compose topology. The blueprint
-includes all four Metrics Monitors explicitly and keeps the wizard's service
-settings and internal hostnames. The template keeps the exported memory settings
-(`NEVER_APPLY` for stack recommendations), so use the same host sizing for
-the comparison. Saved Grafana and SSL passwords were removed.
+includes all four Metrics Monitors and keeps the wizard's internal hostnames.
+The memory settings below are explicit because `NEVER_APPLY` disables stack
+recommendations during blueprint provisioning. Saved Grafana and SSL passwords
+were removed.
 The profile uses HTTP. Ambari inherits stack defaults for unused SSL stores
 and receives a generated fallback for any missing required password. The original
 ZIP and an SSH key are unnecessary for this trial.
+
+### Worker memory budget
+
+Each worker has an 8 GiB Compose limit. Its NodeManager advertises 3 GiB for
+YARN containers, leaving 5 GiB for resident daemons, native memory and the OS.
+Node 1 also runs the Secondary NameNode, History Server, Timeline Server and
+ZooKeeper. Node 2 hosts the Metrics Collector. The three workers together
+advertise 9 GiB.
+
+| YARN request | Container | JVM heap |
+| --- | ---: | ---: |
+| MapReduce application master | 1,024 MiB | 768 MiB |
+| Mapper (128 MiB sort buffer within the heap) | 1,024 MiB | 768 MiB |
+| Reducer | 1,024 MiB | 768 MiB |
+
+The scheduler allocates in 512 MiB increments up to 2,048 MiB per container.
+Timeline Service's HBase master and region server request 2 GiB each. Its
+client and service application master request 1 GiB each. With that service
+running, 3 GiB remains across the cluster for a MapReduce application master,
+a mapper and a reducer. The default queue allows both application masters to
+run concurrently.
+
+These values take effect on a new blueprint deployment. For an existing
+cluster, apply the changed service configurations through Ambari and restart
+the affected components, including the Timeline HBase YARN service.
 
 ### Verify the installation
 
@@ -186,6 +211,27 @@ docker compose exec -T bigtop-hostname0 curl -fsS http://127.0.0.1:3000/api/heal
 Look for `"database": "ok"`, confirm recent metrics, and point the ETL at the
 new endpoint. The fresh source build and wizard install passed the ETL on AWS.
 The blueprint path still needs that end-to-end check.
+
+To check the memory profile under load, run Hadoop's TeraSort on node 0 with
+the other services running. This writes 400 MB of input and runs three reducers.
+Run from `Ambari/`:
+
+```bash
+docker compose exec -T --user hdfs bigtop-hostname0 bash -se <<'EOF'
+jar=$(find /usr/bigtop/3.3.0 -name 'hadoop-mapreduce-examples-*.jar' -print -quit)
+test -f "$jar"
+out="/tmp/ambari-terasort-$(date +%s)"
+hadoop jar "$jar" teragen -Dmapreduce.job.maps=3 4000000 "$out/input"
+hadoop jar "$jar" terasort -Dmapreduce.job.reduces=3 "$out/input" "$out/sorted"
+hadoop jar "$jar" teravalidate "$out/sorted" "$out/check"
+hdfs dfs -cat "$out/check/part-r-*"
+echo "Validation files in HDFS: $out"
+EOF
+```
+
+Check that TeraSort reports 4,000,000 reduce output records and that TeraValidate
+produces a single `checksum` line with no ordering errors. Compare that checksum
+(hexadecimal) to TeraGen's `CHECKSUM` counter (decimal).
 
 For the existing Windows workflow, copy the finalized bundle into
 `Ambari/ambari-repo/`, run `docker compose up -d` on a fresh Docker host and

@@ -1,5 +1,6 @@
 """Exercise the two provisioning stages without contacting a running cluster."""
 import importlib.util
+import re
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -45,6 +46,64 @@ class BlueprintTests(unittest.TestCase):
         for entry in register[2]["configurations"]:
             props = next(iter(entry.values()))["properties"]
             self.assertFalse(any(value for key, value in props.items() if "password" in key.lower()))
+
+    def test_worker_budget_fits_compose_and_timeline_plus_mapreduce(self):
+        blueprint = install.read_json("blueprint.json")
+        configs = {name: value["properties"] for entry in blueprint["configurations"]
+                   for name, value in entry.items()}
+        yarn = configs["yarn-site"]
+        mr = configs["mapred-site"]
+        ats = configs["yarn-hbase-env"]
+        worker = int(yarn["yarn.nodemanager.resource.memory-mb"])
+        compose = (install.HERE.parent / "docker-compose.yml").read_text()
+        limits = re.findall(r"^    mem_limit: (\d+)g$", compose, re.MULTILINE)
+        self.assertEqual(len(limits), 4)
+        reserve = min(map(int, limits)) * 1024 - worker
+        self.assertGreaterEqual(reserve, 5 * 1024)
+        heap_by_role = {
+            "DATANODE": int(configs["hadoop-env"]["dtnode_heapsize"]),
+            "NODEMANAGER": int(configs["yarn-env"]["nodemanager_heapsize"]),
+            "SECONDARY_NAMENODE": int(configs["hadoop-env"]["namenode_heapsize"]),
+            "APP_TIMELINE_SERVER": int(configs["yarn-env"]["apptimelineserver_heapsize"]),
+            "HISTORYSERVER": int(configs["mapred-env"]["jobhistory_heapsize"]),
+            "ZOOKEEPER_SERVER": int(configs["zookeeper-env"]["zk_server_heapsize"]),
+            "METRICS_COLLECTOR": (int(configs["ams-env"]["metrics_collector_heapsize"]) +
+                                  int(configs["ams-hbase-env"]["hbase_master_heapsize"]) +
+                                  int(configs["ams-hbase-env"]["hbase_regionserver_heapsize"])),
+        }
+        for group in blueprint["host_groups"]:
+            roles = {component["name"] for component in group["components"]}
+            if "NODEMANAGER" in roles:
+                daemon_heaps = sum(heap_by_role[role] for role in roles & heap_by_role.keys())
+                self.assertGreaterEqual(reserve - daemon_heaps, 1536, group["name"])
+
+        quantum = int(yarn["yarn.scheduler.minimum-allocation-mb"])
+        maximum = int(yarn["yarn.scheduler.maximum-allocation-mb"])
+        self.assertLessEqual(maximum, worker)
+        mr_requests = []
+        for memory, opts in (("mapreduce.map.memory.mb", "mapreduce.map.java.opts"),
+                             ("mapreduce.reduce.memory.mb", "mapreduce.reduce.java.opts"),
+                             ("yarn.app.mapreduce.am.resource.mb", "yarn.app.mapreduce.am.command-opts")):
+            request = int(mr[memory])
+            heap = int(re.search(r"-Xmx(\d+)m", mr[opts])[1])
+            self.assertLessEqual(heap, request * 0.8)
+            if memory == "mapreduce.map.memory.mb":
+                self.assertLessEqual(int(mr["mapreduce.task.io.sort.mb"]), heap // 4)
+            mr_requests.append(request)
+
+        service_am = int(yarn["yarn.service.am-resource.memory"])
+        ats_requests = [service_am]
+        for role, minimum in (("master", 2048), ("regionserver", 2048), ("client", 1024)):
+            request = int(ats[f"yarn_hbase_{role}_memory"])
+            self.assertGreaterEqual(request, minimum)
+            ats_requests.extend([request] * int(ats[f"yarn_hbase_{role}_containers"]))
+        for request in mr_requests + ats_requests:
+            self.assertTrue(quantum <= request <= maximum and request % quantum == 0)
+        workers = sum({"name": "NODEMANAGER"} in group["components"] for group in blueprint["host_groups"])
+        capacity = workers * worker
+        self.assertLessEqual(sum(ats_requests) + sum(mr_requests), capacity)
+        am_share = float(configs["capacity-scheduler"]["yarn.scheduler.capacity.maximum-am-resource-percent"])
+        self.assertGreaterEqual(capacity * am_share, service_am + int(mr["yarn.app.mapreduce.am.resource.mb"]))
 
     def test_deploy_checks_repo_before_submitting(self):
         for url in ("http://old.invalid/", install.REPO_URL):
