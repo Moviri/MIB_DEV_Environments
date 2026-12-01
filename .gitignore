@@ -1,2 +1,3 @@
 ambari-repo/
 Ambari/.package-build/
+Ambari/build/__pycache__/
